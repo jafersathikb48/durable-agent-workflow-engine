@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { providerFromEnv } from './ai/provider.js';
+import { PostgresDesk } from './ai/support-desk.js';
 import { supportActivities, supportTicketAgent } from './ai/support-ticket.js';
 import { intFromEnv, storeFromEnv } from './config.js';
 import { log } from './log.js';
@@ -16,7 +17,9 @@ const leaseMs = intFromEnv('LEASE_MS', 30_000);
 const metricsPort = intFromEnv('METRICS_PORT', 0);
 const stopTracing = startTracing('workflow-worker');
 const store = await storeFromEnv();
-const activities = supportActivities(providerFromEnv()).activities;
+const desk = new PostgresDesk(process.env.DATABASE_URL!);
+await desk.migrate();
+const activities = supportActivities(providerFromEnv(), desk);
 const workers = Array.from(
   { length: concurrency },
   () =>
@@ -53,7 +56,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       await Promise.all(workers.map((w) => w.stop()));
       await scheduler.stop();
       metricsServer?.close();
-      await Promise.all([store.close(), stopTracing()]);
+      await Promise.all([store.close(), desk.close(), stopTracing()]);
       process.exit(0);
     })();
   });

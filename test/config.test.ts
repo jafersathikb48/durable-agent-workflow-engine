@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AnthropicProvider, MockProvider, providerFromEnv } from '../src/ai/provider.js';
+import { AnthropicProvider, RuleBasedProvider, providerFromEnv } from '../src/ai/provider.js';
 import { intFromEnv, parseApiKeys } from '../src/config.js';
 
 describe('configuration', () => {
@@ -14,8 +14,8 @@ describe('configuration', () => {
   });
 
   it('uses the offline model unless ANTHROPIC_API_KEY is set', () => {
-    expect(providerFromEnv({})).toBeInstanceOf(MockProvider);
-    expect(providerFromEnv({ ANTHROPIC_API_KEY: '' })).toBeInstanceOf(MockProvider);
+    expect(providerFromEnv({})).toBeInstanceOf(RuleBasedProvider);
+    expect(providerFromEnv({ ANTHROPIC_API_KEY: '' })).toBeInstanceOf(RuleBasedProvider);
     expect(providerFromEnv({ ANTHROPIC_API_KEY: 'x', ANTHROPIC_MODEL: '' })).toBeInstanceOf(
       AnthropicProvider,
     );

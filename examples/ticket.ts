@@ -1,10 +1,17 @@
 // Needs the API and a worker running. Starts a ticket and approves the draft.
+//
+// The ticket text is row 17 of the train split of the Bitext customer-support dataset
+// (https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset,
+// CDLA-Sharing-1.0), with its {{Order Number}} placeholder replaced by ORDER_ID.
+// The order lookup reads the support_orders table, so the reply says the order was not
+// found unless that order id is in the table.
 import { HttpClient, supportTicketAgent } from '../src/index.js';
 
 const client = new HttpClient(
   process.env.API_URL ?? 'http://localhost:3000',
   process.env.API_KEY ?? 'dev-key',
 );
+const orderId = process.env.ORDER_ID ?? '12345';
 const until = async <T>(fn: () => Promise<T | undefined | null | false>): Promise<T> => {
   for (let i = 0; i < 150; i++) {
     const value = await fn();
@@ -15,14 +22,14 @@ const until = async <T>(fn: () => Promise<T | undefined | null | false>): Promis
 };
 
 const id = await client.start(supportTicketAgent, {
-  ticketId: 'T-100',
-  customerEmail: 'asha@example.com',
-  text: 'I was charged twice for ORD-42, please refund.',
+  ticketId: `bitext-17-${Date.now()}`,
+  customerEmail: 'customer@example.com',
+  text: `I bought the same item twice, cancel order ${orderId}`,
 });
 console.log('started', id);
 const waiting = await until(async () => (await client.get(id)).pendingApproval);
 console.log('waiting for approval:', waiting);
-await client.approve(id, true, 'demo-user');
+await client.approve(id, true, 'support-lead');
 const done = await until(async () => {
   const wf = await client.get(id);
   return wf.status !== 'running' && wf;

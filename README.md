@@ -27,7 +27,7 @@ This engine records every step of a workflow in an append-only history, resumes 
 | **Workflow primitives** | Saga compensation, durable timers, signals, queries, cancellation and human approval. |
 | **Task queue** | PostgreSQL queue using `FOR UPDATE SKIP LOCKED`, leases, advisory-lock leader election and graceful shutdown. |
 | **Multi-tenancy** | Per-tenant API keys, a per-tenant rate limit and a running-workflow quota, enforced in PostgreSQL so they hold across API processes. |
-| **AI agent** | LLM tool-calling agent with an offline mock model or the Anthropic Messages API, a token and cost budget, and an audit trail. |
+| **AI agent** | Support-ticket agent with tool calling on the Anthropic Messages API (or an offline rule-based model when no key is set), a token and cost budget, human approval and an audit trail. Ticket claims, replies and order lookups are stored in PostgreSQL. |
 | **Interfaces** | REST and Server-Sent Events API, a web timeline page and a typed TypeScript client. |
 | **Observability** | OpenTelemetry traces, Prometheus metrics, a Grafana dashboard and JSON logs. |
 
@@ -82,7 +82,7 @@ stateDiagram-v2
 
 ```text
 src/            engine, stores, worker, scheduler
-src/ai/         LLM providers, budget, support-ticket agent
+src/ai/         LLM providers, budget, support-ticket agent and its PostgreSQL support desk
 src/api/        REST + SSE server, audit
 src/sdk/        typed definitions and HTTP client
 src/ui/         web timeline
@@ -136,9 +136,9 @@ npm run worker
 
 In PowerShell, set the variables with `$env:DATABASE_URL = "postgres://..."` instead of `export`.
 
-### Offline Demo
+### Offline Saga Example
 
-`npm run demo` runs a saga example on the in-memory store. Shipping fails, so the charge and the reservation are undone. No database is needed.
+`npm run demo` runs an order saga on the in-memory store. Its `ship` activity is written to fail every attempt, so after three attempts the workflow undoes the charge and the reservation. No database is needed.
 
 ### Configuration
 
@@ -156,8 +156,11 @@ The processes read environment variables only; they do not load a `.env` file. `
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | API, worker | none | When set, traces are exported over OTLP/HTTP |
 | `ANTHROPIC_API_KEY` | worker | none | When set, the agent calls the Anthropic Messages API |
 | `ANTHROPIC_MODEL` | worker | `claude-sonnet-5-5` | Model id used with `ANTHROPIC_API_KEY` |
+| `API_URL` | `npm run ticket` | `http://localhost:3000` | API base URL for the example client |
+| `API_KEY` | `npm run ticket` | `dev-key` | API key for the example client |
+| `ORDER_ID` | `npm run ticket` | `12345` | Order id placed in the sample ticket text |
 
-Numeric variables must be positive integers; the process exits with an error at start-up otherwise. Without `ANTHROPIC_API_KEY` the agent uses a deterministic offline mock model.
+Numeric variables must be positive integers; the process exits with an error at start-up otherwise. Without `ANTHROPIC_API_KEY` the agent uses `RuleBasedProvider`, an offline stand-in that does not understand language. It classifies a ticket as `billing` when it mentions a refund, charge, invoice, payment or reimbursement (otherwise `general`), calls `lookupOrder` once when the ticket contains an order id, and fills a reply template from the result. Its token counts are estimates (4 characters per token), so the budget figures are approximate in this mode.
 
 ## Usage
 
@@ -182,13 +185,31 @@ Errors are returned as `{ "error": "..." }` with status 400 (validation), 401 (i
 
 ```bash
 H='x-api-key: dev-key'
-curl -H "$H" -d '{"type":"support-ticket-agent","id":"t1","input":{"ticketId":"T-1","customerEmail":"a@example.com","text":"Refund ORD-42"}}' localhost:3000/workflows
+curl -H "$H" -d '{"type":"support-ticket-agent","id":"t1","input":{"ticketId":"bitext-17","customerEmail":"customer@example.com","text":"I bought the same item twice, cancel order 12345"}}' localhost:3000/workflows
 curl -H "$H" localhost:3000/workflows/t1
 curl -H "$H" localhost:3000/workflows/t1/audit
 curl -H "$H" localhost:3000/workflows/t1/query/usage
 curl -H "$H" -d '{"approved":true,"by":"lead"}' localhost:3000/workflows/t1/approve
 curl -H "$H" -N localhost:3000/workflows/t1/events
 ```
+
+### Support Desk Data
+
+The worker creates three tables next to the engine's own:
+
+| Table | Written by | Purpose |
+|---|---|---|
+| `support_orders` | your order system | `order_id` and `status`, read by the `lookupOrder` tool |
+| `support_claims` | the agent | tickets currently being worked on |
+| `support_outbox` | the agent | approved replies, one row per idempotency key, for a mailer to send |
+
+To see a successful lookup in the example, add the order first:
+
+```bash
+docker compose exec postgres psql -U postgres -c "INSERT INTO support_orders (order_id, status) VALUES ('12345', 'processing')"
+```
+
+The sample tickets in `examples/ticket.ts` and on the web page are customer messages from the [Bitext customer-support dataset](https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset) (CDLA-Sharing-1.0); the example fills that message's order-number placeholder with `ORDER_ID` (default `12345`).
 
 The support-ticket input also accepts `approvalTimeoutMs`; without it the draft waits 24 hours for a decision and then the workflow finishes as `expired`.
 
@@ -256,7 +277,7 @@ The detector compares step types and activity names (and unreached steps). It do
 
 **Why LLM calls are recorded.** The model is not deterministic and costs money. Its response is stored in history, so replay reads it and does not call the model again.
 
-**Budget.** The support-ticket agent allows 20,000 tokens and $0.50 per workflow by default. A call is refused once the limit is reached, so the last allowed call can overshoot. Failed attempts are not counted. Default prices ($3 and $15 per million input and output tokens) are placeholders: set your provider's rates.
+**Budget.** The support-ticket agent allows 20,000 tokens and $0.50 per workflow by default. A call is refused once the limit is reached, so the last allowed call can overshoot. Failed attempts are not counted. Costs use the [published Claude Sonnet 5.5 prices](https://platform.claude.com/docs/en/about-claude/pricing) of $2 per million input tokens and $10 per million output tokens (December 2026); change `DEFAULT_BUDGET` in `src/ai/support-ticket.ts` for another model or negotiated rates.
 
 More background is in [`docs/adr`](docs/adr).
 
@@ -265,7 +286,8 @@ More background is in [`docs/adr`](docs/adr).
 - Single PostgreSQL instance; no sharding
 - Full history replay on every decision; no snapshots or continue-as-new
 - No workflow versioning
-- Demo activities (ticket, order lookup, email) are in-memory stubs
+- Replies are written to the `support_outbox` table; sending them by email is left to a separate mailer
+- `support_orders` must be filled by your order system; unknown order ids are reported as not found
 - `/metrics` is unauthenticated; do not expose the port publicly
 - Rate limit is a fixed window, so short bursts can reach twice the limit
 - Completed activity results are not size-limited

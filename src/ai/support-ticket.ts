@@ -3,6 +3,7 @@ import { defineWorkflow } from '../sdk/define.js';
 import type { ActivityFn } from '../worker.js';
 import { budgetedLlm, llmActivity, type Budget } from './agent.js';
 import type { LlmProvider, Message, ToolSpec } from './provider.js';
+import type { SupportDesk } from './support-desk.js';
 
 export interface TicketInput {
   ticketId: string;
@@ -24,11 +25,16 @@ export interface TicketResult {
   draft: string;
 }
 
+/**
+ * Prices are Claude Sonnet 5.5 list prices in USD per million tokens, from
+ * https://platform.claude.com/docs/en/about-claude/pricing (checked December 2026).
+ * Change them if you use another model or have negotiated rates.
+ */
 const DEFAULT_BUDGET: Budget = {
   maxTokens: 20_000,
   maxCostUsd: 0.5,
-  usdPerMillionInput: 3,
-  usdPerMillionOutput: 15,
+  usdPerMillionInput: 2,
+  usdPerMillionOutput: 10,
 };
 
 const TOOLS: ToolSpec[] = [
@@ -115,23 +121,20 @@ export const supportTicketAgent = defineWorkflow<TicketInput, TicketResult>(
   },
 );
 
-/** Demo activities. Replace the bodies with real help-desk and email calls. */
-export function supportActivities(provider: LlmProvider) {
-  const claimed = new Set<string>();
-  const outbox = new Map<string, { to: string; body: string }>();
-  const activities: Record<string, ActivityFn> = {
+/** The agent's activities. The desk decides where tickets, orders and replies live. */
+export function supportActivities(
+  provider: LlmProvider,
+  desk: SupportDesk,
+): Record<string, ActivityFn> {
+  return {
     llm: llmActivity(provider),
-    claimTicket: async ({ ticketId }) => void claimed.add(ticketId),
-    releaseTicket: async ({ ticketId }) => void claimed.delete(ticketId),
-    lookupOrder: async (input) => {
-      const { orderId } = orderLookup.parse(input);
-      return { orderId, status: 'shipped' };
-    },
-    // De-duplicated by idempotency key, as a real mail API should be.
+    claimTicket: async ({ ticketId }) => desk.claim(ticketId),
+    releaseTicket: async ({ ticketId }) => desk.release(ticketId),
+    lookupOrder: async (input) => desk.lookupOrder(orderLookup.parse(input).orderId),
+    // De-duplicated by idempotency key, so a retried attempt sends one reply.
     sendReply: async (mail, ctx) => {
-      outbox.set(ctx.idempotencyKey, mail);
+      await desk.send(ctx.idempotencyKey, { to: mail.to, body: mail.body });
       return { messageId: ctx.idempotencyKey };
     },
   };
-  return { activities, claimed, outbox };
 }

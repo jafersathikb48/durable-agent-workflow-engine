@@ -35,22 +35,42 @@ export interface LlmProvider {
   complete(request: LlmRequest, signal?: AbortSignal): Promise<LlmResponse>;
 }
 
-/** Deterministic offline stand-in. Token counts are a rough 4 characters each. */
-export class MockProvider implements LlmProvider {
+/** Finds an order id such as "ORD-1001" or the token after "order" / "purchase". */
+export function findOrderId(text: string): string | undefined {
+  const match =
+    /\bORD-\d+\b/i.exec(text) ??
+    /\b(?:order|purchase)\s+(?:number\s+)?#?([A-Za-z0-9-]*\d[A-Za-z0-9-]*)/i.exec(text);
+  return match?.[1] ?? match?.[0];
+}
+
+/**
+ * Offline, rule-based stand-in for a language model, used when no API key is
+ * set. It does not understand language. It follows three fixed rules:
+ *
+ * - Classification: "billing" if the ticket mentions a refund, charge, invoice,
+ *   payment or reimbursement, otherwise "general".
+ * - Drafting: if the ticket contains an order id and tools are offered, it
+ *   calls lookupOrder once, then writes a templated reply from the result.
+ * - Usage: token counts are estimates of 4 characters per token, not a
+ *   tokenizer's count.
+ *
+ * The output is deterministic, so the workflow runs the same way every time.
+ */
+export class RuleBasedProvider implements LlmProvider {
   async complete(req: LlmRequest): Promise<LlmResponse> {
     const first = req.messages[0];
     const ticket = first?.role === 'user' ? first.content : '';
     const done = req.messages.flatMap((m) => (m.role === 'tool' ? m.results : []));
+    const orderId = findOrderId(ticket);
     let text = '';
     let toolCalls: ToolCall[] = [];
 
     if (req.system.startsWith('Classify')) {
-      text = /refund|charged|invoice/i.test(ticket) ? 'billing' : 'general';
-    } else if (req.tools?.length && done.length === 0) {
-      const orderId = /ORD-\d+/.exec(ticket)?.[0] ?? 'ORD-0';
+      text = /refund|charge|invoice|payment|reimburs/i.test(ticket) ? 'billing' : 'general';
+    } else if (req.tools?.length && orderId && done.length === 0) {
       toolCalls = [{ id: 'call_1', name: 'lookupOrder', input: { orderId } }];
     } else {
-      text = `Hello, thanks for contacting us. We checked your account: ${done.at(-1)?.content ?? 'no details'}.`;
+      text = `Hello, thank you for contacting us. ${describeOrder(done.at(-1)?.content)}`;
     }
     const size = (v: unknown) => Math.ceil(JSON.stringify(v).length / 4);
     return {
@@ -60,6 +80,23 @@ export class MockProvider implements LlmProvider {
       outputTokens: size([text, toolCalls]),
     };
   }
+}
+
+function describeOrder(toolResult: string | undefined): string {
+  if (!toolResult) return 'A member of our team will review your request and reply shortly.';
+  let order: { orderId?: string; found?: boolean; status?: string } = {};
+  try {
+    order = JSON.parse(toolResult) as typeof order;
+  } catch {
+    // Fall through to the generic answer.
+  }
+  if (order.found && order.status) {
+    return `Order ${order.orderId} is currently ${order.status}. We will follow up on your request.`;
+  }
+  if (order.orderId) {
+    return `We could not find order ${order.orderId}. Please check the number and reply to this message.`;
+  }
+  return 'A member of our team will review your request and reply shortly.';
 }
 
 export class AnthropicProvider implements LlmProvider {
@@ -86,7 +123,7 @@ export class AnthropicProvider implements LlmProvider {
       signal,
       headers: {
         'x-api-key': this.apiKey,
-        'anthropic-version': '2023-06-01',
+        'anthropic-version': '2026-10-21',
         'content-type': 'application/json',
       },
       body: JSON.stringify({
@@ -121,5 +158,5 @@ export class AnthropicProvider implements LlmProvider {
 export function providerFromEnv(env: NodeJS.ProcessEnv = process.env): LlmProvider {
   return env.ANTHROPIC_API_KEY
     ? new AnthropicProvider(env.ANTHROPIC_API_KEY, env.ANTHROPIC_MODEL || undefined)
-    : new MockProvider();
+    : new RuleBasedProvider();
 }

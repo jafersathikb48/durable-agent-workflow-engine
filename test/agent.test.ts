@@ -4,8 +4,9 @@ import {
   createApi,
   HttpClient,
   MemoryStore,
-  MockProvider,
+  MemoryDesk,
   registry,
+  RuleBasedProvider,
   Scheduler,
   supportActivities,
   supportTicketAgent,
@@ -34,24 +35,28 @@ const workflows = registry(supportTicketAgent);
 
 for (const [name, makeStore] of backends) {
   describe(`agent and API (${name})`, () => {
-    function setup(provider: LlmProvider = new MockProvider()) {
+    function setup(provider: LlmProvider = new RuleBasedProvider()) {
       const time = { now: 1_000_000 };
       const now = () => time.now;
       const store = makeStore();
       const queue = `q-${unique()}`;
       let modelCalls = 0;
-      const support = supportActivities({
-        complete: (r) => {
-          modelCalls++;
-          return provider.complete(r);
+      const support = new MemoryDesk(new Map([['ORD-7', 'shipped']]));
+      const activities = supportActivities(
+        {
+          complete: (r) => {
+            modelCalls++;
+            return provider.complete(r);
+          },
         },
-      });
+        support,
+      );
       const worker = new Worker({
         store,
         queue,
         now,
         workflows,
-        activities: support.activities,
+        activities,
         random: () => 0,
       });
       const run = async () => {

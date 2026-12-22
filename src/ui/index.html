@@ -181,10 +181,11 @@
         try {
           const { id } = await api('/workflows', {
             type: 'support-ticket-agent',
+            // Sample text: row 15902 of the Bitext customer-support dataset (CDLA-Sharing-1.0).
             input: {
-              ticketId: 'T-' + Date.now(),
-              customerEmail: 'asha@example.com',
-              text: 'I was charged twice for ORD-42, please refund.',
+              ticketId: 'bitext-15902-' + Date.now(),
+              customerEmail: 'customer@example.com',
+              text: 'I want assistance obtaining a reimbursement of my money',
             },
           });
           await load();
