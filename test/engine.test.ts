@@ -232,6 +232,29 @@ for (const [name, makeStore] of backends) {
       expect(calls).toEqual(['undo']);
     });
 
+    it('ignores a second cancel while compensations run', async () => {
+      const calls: string[] = [];
+      const t = setup(
+        {
+          w: async (ctx) => {
+            ctx.addCompensation(() => ctx.activity('undo'));
+            await ctx.sleep(60_000);
+          },
+        },
+        { undo: async () => void calls.push('undo') },
+      );
+      const id = await t.start('w');
+      await t.run();
+      await t.client.cancel(id);
+      // Decide once, so the compensation is scheduled but has not run yet.
+      await t.worker.runOnce();
+      expect((await t.types(id)).at(-1)).toBe('ActivityScheduled');
+      await t.client.cancel(id);
+      await t.run();
+      expect((await t.store.get(id))?.status).toBe('cancelled');
+      expect(calls).toEqual(['undo']);
+    });
+
     it('rejects a stale worker', async () => {
       const t = setup({ w: async () => 1 });
       const id = await t.start('w');

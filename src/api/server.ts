@@ -15,7 +15,7 @@ export interface ApiOptions {
   store: Store;
   workflows: Record<string, WorkflowFn>;
   /** Optional per-type input validation. */
-  inputSchemas?: Record<string, z.ZodTypeAny>;
+  inputSchemas?: Record<string, z.ZodType>;
   /** API key to tenant. */
   apiKeys: Record<string, string>;
   limits?: { requestsPerMinute?: number; maxRunning?: number };
@@ -26,13 +26,13 @@ export interface ApiOptions {
 
 const startBody = z.object({
   type: z.string().min(1),
-  input: z.unknown(),
+  input: z.unknown().optional(),
   id: z
     .string()
     .regex(/^[\w.-]{1,100}$/)
     .optional(),
 });
-const signalBody = z.object({ name: z.string().min(1).max(100), payload: z.unknown() });
+const signalBody = z.object({ name: z.string().min(1).max(100), payload: z.unknown().optional() });
 const approveBody = z.object({
   approved: z.boolean(),
   by: z.string().min(1).max(100),
@@ -76,7 +76,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-function parse<T extends z.ZodTypeAny>(schema: T, value: unknown): z.infer<T> {
+function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
   const res = schema.safeParse(value);
   if (!res.success) {
     const issues = res.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`);
@@ -136,7 +136,9 @@ export function createApi(o: ApiOptions) {
 
   const stream = async (req: IncomingMessage, res: ServerResponse, wf: WorkflowRecord) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-    let sent = Number(req.headers['last-event-id'] ?? -1) + 1 || 0;
+    // Resume after the last event the client saw; ignore ids that are not valid indexes.
+    const last = Number(req.headers['last-event-id'] ?? -1);
+    let sent = Number.isInteger(last) && last >= 0 ? last + 1 : 0;
     while (!res.writableEnded && !res.destroyed) {
       // Read status first: if it is closed, the history read after it is final.
       const status = (await o.store.get(wf.id))?.status;

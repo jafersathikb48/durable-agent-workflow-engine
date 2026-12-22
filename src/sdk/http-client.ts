@@ -1,3 +1,4 @@
+import type { AuditEntry } from '../api/audit.js';
 import type { HistoryEvent, WorkflowRecord } from '../types.js';
 import type { WorkflowDef } from './define.js';
 
@@ -61,7 +62,7 @@ export class HttpClient {
     return this.call('GET', this.path(id, '/history'));
   }
 
-  audit(id: string): Promise<unknown[]> {
+  audit(id: string): Promise<AuditEntry[]> {
     return this.call('GET', this.path(id, '/audit'));
   }
 

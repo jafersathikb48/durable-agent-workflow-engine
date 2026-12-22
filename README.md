@@ -4,7 +4,7 @@
 
 **A small Temporal-style engine for long-running AI-agent workflows, written in TypeScript on PostgreSQL.**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/jafersathikb48/durable-agent-workflow-engine/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/jafersathikb48/durable-agent-workflow-engine/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white) ![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)
+[![CI](https://img.shields.io/github/actions/workflow/status/jafersathikb48/durable-agent-workflow-engine/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/jafersathikb48/durable-agent-workflow-engine/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white) ![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)
 
 [Overview](#overview) · [Features](#features) · [Architecture](#architecture) · [Getting Started](#getting-started) · [Usage](#usage) · [Trade-offs](#design-trade-offs) · [Limitations](#limitations)
 
@@ -26,7 +26,7 @@ This engine records every step of a workflow in an append-only history, resumes 
 | **Reliable activities** | Retries, exponential backoff with jitter, timeouts, heartbeats and idempotency keys. |
 | **Workflow primitives** | Saga compensation, durable timers, signals, queries, cancellation and human approval. |
 | **Task queue** | PostgreSQL queue using `FOR UPDATE SKIP LOCKED`, leases, advisory-lock leader election and graceful shutdown. |
-| **Multi-tenancy** | Per-tenant API keys, a shared rate limit and a running-workflow quota. |
+| **Multi-tenancy** | Per-tenant API keys, a per-tenant rate limit and a running-workflow quota, enforced in PostgreSQL so they hold across API processes. |
 | **AI agent** | LLM tool-calling agent with an offline mock model or the Anthropic Messages API, a token and cost budget, and an audit trail. |
 | **Interfaces** | REST and Server-Sent Events API, a web timeline page and a typed TypeScript client. |
 | **Observability** | OpenTelemetry traces, Prometheus metrics, a Grafana dashboard and JSON logs. |
@@ -39,7 +39,7 @@ This engine records every step of a workflow in an append-only history, resumes 
 
 | Area | Tools |
 |---|---|
-| Language and runtime | TypeScript (ES2022, ES modules), Node.js 20 or later |
+| Language and runtime | TypeScript (ES2022, ES modules), Node.js 22.12 or later (the Docker image uses Node.js 24) |
 | Storage | PostgreSQL 16 (`pg`), in-memory store for tests |
 | Validation | zod |
 | Observability | OpenTelemetry, prom-client, pino, Prometheus, Grafana, Jaeger |
@@ -88,7 +88,7 @@ src/sdk/        typed definitions and HTTP client
 src/ui/         web timeline
 examples/       order saga and support-ticket client
 scripts/        chaos and load tests
-test/           engine, agent, API and operations tests
+test/           engine, agent, API, configuration and operations tests
 ops/            Prometheus and Grafana configuration
 docs/adr/       architecture decision records
 ```
@@ -97,7 +97,7 @@ docs/adr/       architecture decision records
 
 ### Prerequisites
 
-- Node.js 20 or later and npm
+- Node.js 22.12 or later and npm
 - Docker with Compose (for the full stack) or a reachable PostgreSQL server
 
 ### Run the Full Stack with Docker Compose
@@ -117,7 +117,7 @@ npm run ticket          # starts a support ticket and approves the draft
 | Prometheus | http://localhost:9090 |
 | Jaeger | http://localhost:16686 |
 
-The credentials in `docker-compose.yml` are for local use only.
+The credentials in `docker-compose.yml` are for local use only, so every port is published on `127.0.0.1`.
 
 ### Run Without Docker
 
@@ -157,28 +157,28 @@ The processes read environment variables only; they do not load a `.env` file. `
 | `ANTHROPIC_API_KEY` | worker | none | When set, the agent calls the Anthropic Messages API |
 | `ANTHROPIC_MODEL` | worker | `claude-sonnet-5-5` | Model id used with `ANTHROPIC_API_KEY` |
 
-Without `ANTHROPIC_API_KEY` the agent uses a deterministic offline mock model.
+Numeric variables must be positive integers; the process exits with an error at start-up otherwise. Without `ANTHROPIC_API_KEY` the agent uses a deterministic offline mock model.
 
 ## Usage
 
 ### REST API
 
-Every endpoint except `/`, `/healthz` and `/metrics` needs an `x-api-key` header. Workflows are scoped to the tenant that owns the key.
+Every endpoint except `/`, `/healthz` and `/metrics` needs an `x-api-key` header. Workflows are scoped to the tenant that owns the key. Each tenant may make 600 requests per minute and run up to 1,000 workflows at once; these are the defaults of `createApi` (its `limits` option) and are not read from environment variables.
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/workflows` | Start a workflow: `{ "type", "input", "id"? }` |
+| `POST` | `/workflows` | Start a workflow: `{ "type", "input", "id"? }`. Reusing an id returns it without starting a second run |
 | `GET` | `/workflows` | List the tenant's 100 most recent workflows |
 | `GET` | `/workflows/:id` | Status, result and any pending approval |
 | `GET` | `/workflows/:id/history` | Raw event history |
 | `GET` | `/workflows/:id/audit` | Every activity call, including LLM requests and tool calls |
-| `GET` | `/workflows/:id/events` | Server-Sent Events stream of the history |
-| `GET` | `/workflows/:id/query/:name` | Run a workflow query, for example `stage` or `usage` |
-| `POST` | `/workflows/:id/signal` | Send a signal: `{ "name", "payload" }` |
+| `GET` | `/workflows/:id/events` | Server-Sent Events stream of the history; resumes after `Last-Event-ID` |
+| `GET` | `/workflows/:id/query/:name` | Run a workflow query, for example `stage`, `usage` or `pendingApproval` |
+| `POST` | `/workflows/:id/signal` | Send a signal: `{ "name", "payload" }` (`approval` is reserved for the approve endpoint) |
 | `POST` | `/workflows/:id/approve` | Approve or reject a draft: `{ "approved", "by", "comment"? }` |
-| `POST` | `/workflows/:id/cancel` | Request cancellation |
+| `POST` | `/workflows/:id/cancel` | Request cancellation; repeated requests are ignored |
 
-Errors are returned as `{ "error": "..." }` with status 400 (validation), 401 (invalid key), 404, 409 (workflow not running or not waiting for approval), 413 (body over 64 KiB) or 429 (rate limit or quota).
+Errors are returned as `{ "error": "..." }` with status 400 (validation), 401 (invalid key), 404 (unknown workflow, route or query), 405 (wrong method on `/workflows`), 409 (workflow not running or not waiting for approval), 413 (body over 64 KiB), 429 (rate limit or quota) or 500 (internal error).
 
 ```bash
 H='x-api-key: dev-key'
@@ -189,6 +189,8 @@ curl -H "$H" localhost:3000/workflows/t1/query/usage
 curl -H "$H" -d '{"approved":true,"by":"lead"}' localhost:3000/workflows/t1/approve
 curl -H "$H" -N localhost:3000/workflows/t1/events
 ```
+
+The support-ticket input also accepts `approvalTimeoutMs`; without it the draft waits 24 hours for a decision and then the workflow finishes as `expired`.
 
 Open http://localhost:3000, enter the API key and use the timeline page to follow a workflow and approve or reject drafts.
 
@@ -205,6 +207,8 @@ const order: WorkflowFn = async (ctx, input: { id: string }) => {
   await ctx.activity('ship', input, { retry: { maxAttempts: 3, initialMs: 100 } });
 };
 ```
+
+By default an activity gets 3 attempts, with a backoff that starts at 1 second and doubles up to 60 seconds, with jitter. `retry`, `timeoutMs` and `heartbeatTimeoutMs` override this per call.
 
 `defineWorkflow`, `registry` and `proxyActivities` (in `src/sdk/define.ts`) give workflows typed inputs and typed activity calls, and `HttpClient` (in `src/sdk/http-client.ts`) calls the API with the same definitions. `examples/ticket.ts` shows the client end to end.
 
@@ -252,7 +256,7 @@ The detector compares step types and activity names (and unreached steps). It do
 
 **Why LLM calls are recorded.** The model is not deterministic and costs money. Its response is stored in history, so replay reads it and does not call the model again.
 
-**Budget.** A call is refused once the limit is reached, so the last allowed call can overshoot. Failed attempts are not counted. Default prices are placeholders: set your provider's rates.
+**Budget.** The support-ticket agent allows 20,000 tokens and $0.50 per workflow by default. A call is refused once the limit is reached, so the last allowed call can overshoot. Failed attempts are not counted. Default prices ($3 and $15 per million input and output tokens) are placeholders: set your provider's rates.
 
 More background is in [`docs/adr`](docs/adr).
 

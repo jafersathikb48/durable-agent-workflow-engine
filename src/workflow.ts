@@ -74,6 +74,7 @@ export async function replay(workflowId: string, fn: WorkflowFn, history: Histor
   let seq = 0;
   let violation: DeterminismError | undefined;
   let outcome: Outcome = { status: 'running' };
+  let cancelRequested = false;
   const commands: Command[] = [];
   const pending = new Map<number, Deferred>();
   const signals = new Map<string, Json[]>();
@@ -154,7 +155,9 @@ export async function replay(workflowId: string, fn: WorkflowFn, history: Histor
         }
       }
       if (failures.length) {
-        throw new Error(`${(err as Error).message}; compensation failed: ${failures.join(', ')}`);
+        throw new Error(`${(err as Error).message}; compensation failed: ${failures.join(', ')}`, {
+          cause: err,
+        });
       }
       throw err;
     }
@@ -188,7 +191,9 @@ export async function replay(workflowId: string, fn: WorkflowFn, history: Histor
       const waiter = waiters.get(e.name)?.shift();
       if (waiter) waiter.resolve(e.payload);
       else signals.set(e.name, [...(signals.get(e.name) ?? []), e.payload]);
-    } else if (e.type === 'CancelRequested') {
+    } else if (e.type === 'CancelRequested' && !cancelRequested) {
+      // Later requests are ignored, so they cannot interrupt the compensations.
+      cancelRequested = true;
       const open = [...pending.values(), ...[...waiters.values()].flat()];
       pending.clear();
       waiters.clear();

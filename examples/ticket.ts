@@ -29,4 +29,4 @@ const done = await until(async () => {
 });
 console.log('finished:', done.status, done.result);
 console.log('usage:', await client.query(id, 'usage'));
-console.log('audit:', (await client.audit(id)).map((a: any) => a.activity).join(' -> '));
+console.log('audit:', (await client.audit(id)).map((a) => a.activity).join(' -> '));

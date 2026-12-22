@@ -152,7 +152,7 @@ for (const [name, makeStore] of backends) {
         await s.a.approve(id, true, 'lead');
         await t.run();
         expect((await s.a.get(id)).status).toBe('completed');
-        const audit = (await s.a.audit(id)) as Array<{ activity: string }>;
+        const audit = await s.a.audit(id);
         expect(audit.map((e) => e.activity)).toEqual([
           'claimTicket',
           'llm',

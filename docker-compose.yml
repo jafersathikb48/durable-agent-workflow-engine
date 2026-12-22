@@ -23,7 +23,7 @@ services:
   postgres:
     image: postgres:16
     environment: { POSTGRES_PASSWORD: pg }
-    ports: ['5432:5432']
+    ports: ['127.0.0.1:5432:5432']
     healthcheck:
       test: ['CMD', 'pg_isready', '-U', 'postgres']
       interval: 2s
@@ -31,13 +31,13 @@ services:
   api:
     <<: *app
     build: .
-    ports: ['3000:3000']
+    ports: ['127.0.0.1:3000:3000']
   worker1: *worker
   worker2: *worker
   prometheus:
     image: prom/prometheus:v2.55.1
     volumes: ['./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro']
-    ports: ['9090:9090']
+    ports: ['127.0.0.1:9090:9090']
   grafana:
     image: grafana/grafana:11.3.1
     environment:
@@ -46,7 +46,7 @@ services:
       - ./ops/grafana/datasource.yml:/etc/grafana/provisioning/datasources/ds.yml:ro
       - ./ops/grafana/provider.yml:/etc/grafana/provisioning/dashboards/provider.yml:ro
       - ./ops/grafana/dashboard.json:/var/lib/grafana/dashboards/engine.json:ro
-    ports: ['3001:3000']
+    ports: ['127.0.0.1:3001:3000']
   jaeger:
     image: jaegertracing/all-in-one:1.63.0
-    ports: ['16686:16686']
+    ports: ['127.0.0.1:16686:16686']

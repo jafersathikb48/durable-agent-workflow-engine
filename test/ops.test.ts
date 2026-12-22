@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { createApi, MemoryStore } from '../src/index.js';
+import { createApi, MemoryStore, Worker, type WorkflowFn } from '../src/index.js';
 
-async function withServer(run: (base: string) => Promise<void>): Promise<void> {
-  const server = createApi({ store: new MemoryStore(), workflows: {}, apiKeys: { k: 't' } });
+async function withServer(
+  run: (base: string) => Promise<void>,
+  store = new MemoryStore(),
+  workflows: Record<string, WorkflowFn> = {},
+): Promise<void> {
+  const server = createApi({ store, workflows, apiKeys: { k: 't' } });
   await new Promise<void>((r) => server.listen(0, r));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   try {
@@ -39,5 +43,45 @@ describe('operations endpoints', () => {
       expect(res.status).toBe(400);
       expect(((await res.json()) as { error: string }).error).toMatch(/percent-encoding/);
     });
+  });
+
+  it('ignores an invalid Last-Event-ID on the event stream', async () => {
+    const store = new MemoryStore();
+    const workflows: Record<string, WorkflowFn> = { w: async () => 1 };
+    await withServer(
+      async (base) => {
+        const headers = { 'x-api-key': 'k' };
+        await fetch(`${base}/workflows`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ type: 'w', id: 'a' }),
+        });
+        const worker = new Worker({ store, workflows, activities: {} });
+        while (await worker.runOnce());
+        const res = await fetch(`${base}/workflows/a/events`, {
+          headers: { ...headers, 'last-event-id': '-5' },
+        });
+        const body = await res.text();
+        expect(body).not.toMatch(/undefined/);
+        expect(body.startsWith('id: 0\n')).toBe(true);
+      },
+      store,
+      workflows,
+    );
+  });
+
+  it('accepts a start without input and a signal without payload', async () => {
+    const workflows: Record<string, WorkflowFn> = { w: async (ctx) => ctx.waitSignal('go') };
+    await withServer(
+      async (base) => {
+        const headers = { 'x-api-key': 'k' };
+        const post = (path: string, body: unknown) =>
+          fetch(`${base}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+        expect((await post('/workflows', { type: 'w', id: 'b' })).status).toBe(201);
+        expect((await post('/workflows/b/signal', { name: 'go' })).status).toBe(202);
+      },
+      new MemoryStore(),
+      workflows,
+    );
   });
 });

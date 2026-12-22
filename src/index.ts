@@ -10,4 +10,5 @@ export * from './sdk/http-client.js';
 export * from './ai/provider.js';
 export * from './ai/agent.js';
 export * from './ai/support-ticket.js';
+export * from './api/audit.js';
 export * from './api/server.js';
