@@ -1,51 +1,27 @@
-<div align="center">
-
 # Durable Agent Workflow Engine
-
-**A small Temporal-style engine for long-running AI-agent workflows, written in TypeScript on PostgreSQL.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/jafersathikb48/durable-agent-workflow-engine/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/jafersathikb48/durable-agent-workflow-engine/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white) ![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)
 
-[Overview](#overview) · [Features](#features) · [Architecture](#architecture) · [Getting Started](#getting-started) · [Usage](#usage) · [Trade-offs](#design-trade-offs) · [Limitations](#limitations)
+A small Temporal-style workflow engine for long-running AI agent jobs, written in TypeScript on top of PostgreSQL.
 
-</div>
-
----
-
-## Overview
-
-Agent workflows call slow, costly and unreliable services, and often wait hours for a person to approve a result. A plain script loses its place when the process crashes and may repeat side effects.
-
-This engine records every step of a workflow in an append-only history, resumes after failures by replaying that history, and can pause for human approval.
-
-## Features
-
-| Area | Capability |
-|---|---|
-| **Durable execution** | Event-sourced workflow history with deterministic replay and a determinism-violation detector. |
-| **Reliable activities** | Retries, exponential backoff with jitter, timeouts, heartbeats and idempotency keys. |
-| **Workflow primitives** | Saga compensation, durable timers, signals, queries, cancellation and human approval. |
-| **Task queue** | PostgreSQL queue using `FOR UPDATE SKIP LOCKED`, leases, advisory-lock leader election and graceful shutdown. |
-| **Multi-tenancy** | Per-tenant API keys, a per-tenant rate limit and a running-workflow quota, enforced in PostgreSQL so they hold across API processes. |
-| **AI agent** | Support-ticket agent with tool calling on the Anthropic Messages API (or an offline rule-based model when no key is set), a token and cost budget, human approval and an audit trail. Ticket claims, replies and order lookups are stored in PostgreSQL. |
-| **Interfaces** | REST and Server-Sent Events API, a web timeline page and a typed TypeScript client. |
-| **Observability** | OpenTelemetry traces, Prometheus metrics, a Grafana dashboard and JSON logs. |
-
-## Screenshots
+Agent workflows call slow, expensive and flaky services, and they often sit for hours waiting for someone to approve a result. A plain script loses its place when the process crashes and may repeat side effects. I wanted to see what it takes to fix that properly, so this engine writes every step to an append-only history, replays that history to resume after a crash, and can pause until a person approves.
 
 <img src="docs/images/workflow-timeline.png" alt="Web timeline showing a support-ticket workflow awaiting approval">
 
-## Tech Stack
+## What's in it
 
-| Area | Tools |
-|---|---|
-| Language and runtime | TypeScript (ES2022, ES modules), Node.js 22.12 or later (the Docker image uses Node.js 24) |
-| Storage | PostgreSQL 16 (`pg`), in-memory store for tests |
-| Validation | zod |
-| Observability | OpenTelemetry, prom-client, pino, Prometheus, Grafana, Jaeger |
-| Tooling | tsx, Vitest, ESLint, Prettier, Docker Compose |
+- Event-sourced history with deterministic replay, plus a detector that catches workflow code that changed under a running workflow
+- Activities with retries, exponential backoff with jitter, timeouts, heartbeats and idempotency keys
+- Saga compensation, durable timers, signals, queries, cancellation and human approval
+- A PostgreSQL task queue (`FOR UPDATE SKIP LOCKED`, leases, advisory-lock leader election, graceful shutdown)
+- Per-tenant API keys, rate limit and running-workflow quota, enforced in PostgreSQL so they hold across API processes
+- A support-ticket agent that does tool calling through the Anthropic Messages API, or an offline rule-based model when no key is set. It has a token and cost budget, waits for human approval and keeps an audit trail. Ticket claims, replies and order lookups live in PostgreSQL.
+- REST + Server-Sent Events API, a web timeline page and a typed TypeScript client
+- OpenTelemetry traces, Prometheus metrics, a Grafana dashboard and JSON logs
 
-## Architecture
+Stack: TypeScript (ES2022, ES modules) on Node.js 22.12+ (the Docker image uses Node 24), PostgreSQL 16 via `pg`, zod, OpenTelemetry, prom-client, pino, Vitest, ESLint and Prettier. Tests can also run on an in-memory store.
+
+## How it works
 
 ```mermaid
 flowchart LR
@@ -61,24 +37,9 @@ flowchart LR
   G[Grafana] --> P
 ```
 
-```mermaid
-stateDiagram-v2
-  [*] --> running
-  running --> running: activity, timer, signal
-  running --> completed
-  running --> failed: after compensation
-  running --> cancelled: after compensation
-```
+Starting a workflow stores a `WorkflowStarted` event and a workflow task in one transaction. A worker claims the task, replays the workflow function against the stored history and gets back whatever new steps it needs (activities or timers). Those events and tasks are only committed if the history hasn't grown in the meantime; if it has, the worker replays again (optimistic concurrency).
 
-### How It Works
-
-1. Starting a workflow stores a `WorkflowStarted` event and a workflow task in one transaction.
-2. A worker claims a task, replays the workflow function against the stored history and gets back the new steps it needs to run (activities or timers).
-3. New events and tasks are committed only if the history has not grown in the meantime (optimistic concurrency); otherwise the worker replays again.
-4. Activity tasks run with a lease that is renewed while the worker is healthy. When a worker dies, the lease expires and another worker picks the task up.
-5. Completed activity results, timer firings and signals are appended to the history and wake the workflow again, until it completes, fails or is cancelled.
-
-### Project Structure
+Activity tasks run under a lease that the worker keeps renewing while it's healthy. If the worker dies, the lease runs out and another worker picks the task up. Activity results, timer firings and signals get appended to the history and wake the workflow again, until it completes, fails or is cancelled. Failed and cancelled workflows run their compensations first.
 
 ```text
 src/            engine, stores, worker, scheduler
@@ -93,14 +54,11 @@ ops/            Prometheus and Grafana configuration
 docs/adr/       architecture decision records
 ```
 
-## Getting Started
+## Running it
 
-### Prerequisites
+You need Node.js 22.12 or later, and either Docker with Compose or a PostgreSQL server you can reach.
 
-- Node.js 22.12 or later and npm
-- Docker with Compose (for the full stack) or a reachable PostgreSQL server
-
-### Run the Full Stack with Docker Compose
+With Docker Compose:
 
 ```bash
 git clone https://github.com/jafersathikb48/durable-agent-workflow-engine.git
@@ -110,18 +68,9 @@ docker compose up -d --build
 npm run ticket          # starts a support ticket and approves the draft
 ```
 
-| Service | URL |
-|---|---|
-| Web UI and API | http://localhost:3000 (key `dev-key`) |
-| Grafana | http://localhost:3001 |
-| Prometheus | http://localhost:9090 |
-| Jaeger | http://localhost:16686 |
+The web UI and API are on http://localhost:3000 (key `dev-key`), Grafana on :3001, Prometheus on :9090 and Jaeger on :16686. The credentials in `docker-compose.yml` are only for local use, which is why every port is bound to `127.0.0.1`.
 
-The credentials in `docker-compose.yml` are for local use only, so every port is published on `127.0.0.1`.
-
-### Run Without Docker
-
-Start a PostgreSQL server, then run the API and a worker in two terminals.
+Without Docker, start PostgreSQL and run the API and a worker in two terminals:
 
 ```bash
 export DATABASE_URL=postgres://postgres:pg@localhost:5432/postgres
@@ -134,15 +83,13 @@ export DATABASE_URL=postgres://postgres:pg@localhost:5432/postgres
 npm run worker
 ```
 
-In PowerShell, set the variables with `$env:DATABASE_URL = "postgres://..."` instead of `export`.
+(In PowerShell use `$env:DATABASE_URL = "postgres://..."` instead of `export`.)
 
-### Offline Saga Example
-
-`npm run demo` runs an order saga on the in-memory store. Its `ship` activity is written to fail every attempt, so after three attempts the workflow undoes the charge and the reservation. No database is needed.
+If you just want to see the engine without a database, `npm run demo` runs an order saga on the in-memory store. Its `ship` activity fails on purpose every time, so after three attempts the workflow undoes the charge and the reservation.
 
 ### Configuration
 
-The processes read environment variables only; they do not load a `.env` file. `.env.example` lists the variables. Docker Compose substitutes `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` from the shell or a `.env` file next to `docker-compose.yml`.
+Everything comes from environment variables; there's no `.env` loading in the processes themselves. `.env.example` lists them all. Docker Compose does substitute `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` from your shell or a `.env` file next to `docker-compose.yml`.
 
 | Variable | Used by | Default | Purpose |
 |---|---|---|---|
@@ -151,37 +98,37 @@ The processes read environment variables only; they do not load a `.env` file. `
 | `PORT` | API | `3000` | HTTP port |
 | `LOG_LEVEL` | API, worker | `info` | pino log level |
 | `WORKER_CONCURRENCY` | worker | `4` | Task loops per worker process |
-| `LEASE_MS` | worker | `30000` | Task lease duration in milliseconds |
-| `METRICS_PORT` | worker | none | When set, the worker serves Prometheus metrics on this port |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | API, worker | none | When set, traces are exported over OTLP/HTTP |
-| `ANTHROPIC_API_KEY` | worker | none | When set, the agent calls the Anthropic Messages API |
-| `ANTHROPIC_MODEL` | worker | `claude-sonnet-5-5` | Model id used with `ANTHROPIC_API_KEY` |
+| `LEASE_MS` | worker | `30000` | Task lease in milliseconds |
+| `METRICS_PORT` | worker | none | Serve Prometheus metrics on this port |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | API, worker | none | Export traces over OTLP/HTTP |
+| `ANTHROPIC_API_KEY` | worker | none | Use the Anthropic Messages API for the agent |
+| `ANTHROPIC_MODEL` | worker | `claude-sonnet-5-5` | Model id used with the key |
 | `API_URL` | `npm run ticket` | `http://localhost:3000` | API base URL for the example client |
 | `API_KEY` | `npm run ticket` | `dev-key` | API key for the example client |
-| `ORDER_ID` | `npm run ticket` | `12345` | Order id placed in the sample ticket text |
+| `ORDER_ID` | `npm run ticket` | `12345` | Order id put into the sample ticket |
 
-Numeric variables must be positive integers; the process exits with an error at start-up otherwise. Without `ANTHROPIC_API_KEY` the agent uses `RuleBasedProvider`, an offline stand-in that does not understand language. It classifies a ticket as `billing` when it mentions a refund, charge, invoice, payment or reimbursement (otherwise `general`), calls `lookupOrder` once when the ticket contains an order id, and fills a reply template from the result. Its token counts are estimates (4 characters per token), so the budget figures are approximate in this mode.
+Numeric variables have to be positive integers, or the process exits at start-up with an error.
 
-## Usage
+Without `ANTHROPIC_API_KEY` the agent falls back to `RuleBasedProvider`. It doesn't understand language at all: it labels a ticket `billing` if it mentions a refund, charge, invoice, payment or reimbursement (otherwise `general`), calls `lookupOrder` once if the ticket has an order id, and fills in a reply template. Token counts in this mode are estimated at 4 characters per token, so the budget numbers are rough.
 
-### REST API
+## API
 
-Every endpoint except `/`, `/healthz` and `/metrics` needs an `x-api-key` header. Workflows are scoped to the tenant that owns the key. Each tenant may make 600 requests per minute and run up to 1,000 workflows at once; these are the defaults of `createApi` (its `limits` option) and are not read from environment variables.
+Every endpoint except `/`, `/healthz` and `/metrics` needs an `x-api-key` header, and workflows are scoped to the key's tenant. Each tenant gets 600 requests a minute and up to 1,000 running workflows. Those are the defaults of `createApi` (its `limits` option), not environment variables.
 
-| Method | Path | Description |
+| Method | Path | What it does |
 |---|---|---|
-| `POST` | `/workflows` | Start a workflow: `{ "type", "input", "id"? }`. Reusing an id returns it without starting a second run |
-| `GET` | `/workflows` | List the tenant's 100 most recent workflows |
+| `POST` | `/workflows` | Start a workflow: `{ "type", "input", "id"? }`. Reusing an id returns the existing run |
+| `GET` | `/workflows` | The tenant's 100 most recent workflows |
 | `GET` | `/workflows/:id` | Status, result and any pending approval |
 | `GET` | `/workflows/:id/history` | Raw event history |
 | `GET` | `/workflows/:id/audit` | Every activity call, including LLM requests and tool calls |
-| `GET` | `/workflows/:id/events` | Server-Sent Events stream of the history; resumes after `Last-Event-ID` |
-| `GET` | `/workflows/:id/query/:name` | Run a workflow query, for example `stage`, `usage` or `pendingApproval` |
-| `POST` | `/workflows/:id/signal` | Send a signal: `{ "name", "payload" }` (`approval` is reserved for the approve endpoint) |
+| `GET` | `/workflows/:id/events` | SSE stream of the history; resumes after `Last-Event-ID` |
+| `GET` | `/workflows/:id/query/:name` | Run a query such as `stage`, `usage` or `pendingApproval` |
+| `POST` | `/workflows/:id/signal` | Send `{ "name", "payload" }` (`approval` is reserved for the approve endpoint) |
 | `POST` | `/workflows/:id/approve` | Approve or reject a draft: `{ "approved", "by", "comment"? }` |
-| `POST` | `/workflows/:id/cancel` | Request cancellation; repeated requests are ignored |
+| `POST` | `/workflows/:id/cancel` | Request cancellation; repeats are ignored |
 
-Errors are returned as `{ "error": "..." }` with status 400 (validation), 401 (invalid key), 404 (unknown workflow, route or query), 405 (wrong method on `/workflows`), 409 (workflow not running or not waiting for approval), 413 (body over 64 KiB), 429 (rate limit or quota) or 500 (internal error).
+Errors come back as `{ "error": "..." }` with 400 (validation), 401 (bad key), 404 (unknown workflow, route or query), 405 (wrong method on `/workflows`), 409 (not running or not waiting for approval), 413 (body over 64 KiB), 429 (rate limit or quota) or 500.
 
 ```bash
 H='x-api-key: dev-key'
@@ -193,31 +140,25 @@ curl -H "$H" -d '{"approved":true,"by":"lead"}' localhost:3000/workflows/t1/appr
 curl -H "$H" -N localhost:3000/workflows/t1/events
 ```
 
-### Support Desk Data
+Or open http://localhost:3000, enter the key, and follow and approve workflows from the timeline page.
 
-The worker creates three tables next to the engine's own:
+### Support desk tables
 
-| Table | Written by | Purpose |
-|---|---|---|
-| `support_orders` | your order system | `order_id` and `status`, read by the `lookupOrder` tool |
-| `support_claims` | the agent | tickets currently being worked on |
-| `support_outbox` | the agent | approved replies, one row per idempotency key, for a mailer to send |
+The worker creates three tables next to the engine's own. `support_orders` (`order_id`, `status`) is meant to be filled by your order system and is what the `lookupOrder` tool reads. `support_claims` holds tickets the agent is working on, and `support_outbox` gets one row per approved reply (per idempotency key) for a mailer to send.
 
-To see a successful lookup in the example, add the order first:
+To get a successful lookup in the example, add the order first:
 
 ```bash
 docker compose exec postgres psql -U postgres -c "INSERT INTO support_orders (order_id, status) VALUES ('12345', 'processing')"
 ```
 
-The sample tickets in `examples/ticket.ts` and on the web page are customer messages from the [Bitext customer-support dataset](https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset) (CDLA-Sharing-1.0); the example fills that message's order-number placeholder with `ORDER_ID` (default `12345`).
+The sample tickets in `examples/ticket.ts` and on the web page are real customer messages from the [Bitext customer-support dataset](https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset) (CDLA-Sharing-1.0). The example swaps the dataset's order-number placeholder for `ORDER_ID`.
 
-The support-ticket input also accepts `approvalTimeoutMs`; without it the draft waits 24 hours for a decision and then the workflow finishes as `expired`.
+The ticket input also takes `approvalTimeoutMs`. Without it, a draft waits 24 hours for a decision and then the workflow ends as `expired`.
 
-Open http://localhost:3000, enter the API key and use the timeline page to follow a workflow and approve or reject drafts.
+## Writing a workflow
 
-### Writing a Workflow
-
-Workflow code decides what happens next; activities do the real work. This is the saga from `examples/order.ts`:
+Workflow code decides what happens next and activities do the actual work. Here's the saga from `examples/order.ts`:
 
 ```ts
 const order: WorkflowFn = async (ctx, input: { id: string }) => {
@@ -229,29 +170,15 @@ const order: WorkflowFn = async (ctx, input: { id: string }) => {
 };
 ```
 
-By default an activity gets 3 attempts, with a backoff that starts at 1 second and doubles up to 60 seconds, with jitter. `retry`, `timeoutMs` and `heartbeatTimeoutMs` override this per call.
+By default an activity gets 3 attempts, with backoff starting at 1 second and doubling up to 60 seconds, plus jitter. You can override `retry`, `timeoutMs` and `heartbeatTimeoutMs` per call.
 
-`defineWorkflow`, `registry` and `proxyActivities` (in `src/sdk/define.ts`) give workflows typed inputs and typed activity calls, and `HttpClient` (in `src/sdk/http-client.ts`) calls the API with the same definitions. `examples/ticket.ts` shows the client end to end.
+For typed inputs and activity calls there's `defineWorkflow`, `registry` and `proxyActivities` in `src/sdk/define.ts`, and `HttpClient` in `src/sdk/http-client.ts` uses the same definitions to call the API. `examples/ticket.ts` uses the client end to end.
 
-### npm Scripts
+Workflow code has to stay deterministic: take time from `ctx.now()` and randomness from `ctx.random()`, do all I/O in activities, only await promises the context created, and don't reorder steps for workflows that are already running. The detector compares step types and activity names (and steps that were never reached), but not activity inputs or timer durations.
 
-| Script | Description |
-|---|---|
-| `npm run api` | Start the API server |
-| `npm run worker` | Start a worker and the leader-elected scheduler |
-| `npm run ticket` | Run the support-ticket example against the API |
-| `npm run demo` | Run the in-memory saga example |
-| `npm run build` | Compile to `dist/` and copy the web page |
-| `npm run typecheck` | Type-check sources, tests, examples and scripts |
-| `npm run lint` | Run ESLint |
-| `npm run format:check` | Check formatting with Prettier |
-| `npm test` | Run the Vitest suite |
-| `npm run chaos` | Kill workers during a run and check for loss |
-| `npm run load` | Measure throughput of three-step workflows |
+## Scripts and tests
 
-`make check` runs lint, format check, type-check and tests together. The Makefile also has `install`, `up`, `down`, `example`, `chaos` and `load` targets.
-
-## Testing
+`npm run api`, `npm run worker` (also runs the leader-elected scheduler), `npm run ticket` and `npm run demo` start things. `npm run build` compiles to `dist/` and copies the web page. `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm test` do what they say, and `make check` runs all four. The Makefile also has `install`, `up`, `down`, `example`, `chaos` and `load`.
 
 ```bash
 npm test                                   # in-memory store
@@ -260,42 +187,29 @@ npm run chaos                              # needs DATABASE_URL
 npm run load                               # needs DATABASE_URL
 ```
 
-`chaos` starts worker processes, kills random ones with SIGKILL while workflows run, then checks that no workflow was lost, no history was duplicated and every effect was applied once per idempotency key. `load` starts workflows up front and reports completion count, throughput and p50/p95 latency. Both scripts accept `COUNT` (and `WORKERS` for `load`) to change the size of the run. Results depend on the machine and are printed at the end of each run.
+`chaos` starts several workers and SIGKILLs random ones while workflows run, then checks that nothing was lost, no history was duplicated, and every effect happened once per idempotency key. `load` starts workflows up front and prints completion count, throughput and p50/p95 latency. Both take `COUNT` (and `load` takes `WORKERS`). The numbers depend on the machine, so they're printed at the end of each run rather than written down here.
 
-## Design Trade-offs
+## Design notes
 
-**At-least-once execution, not exactly-once.** A worker can crash after an external effect and before recording it, so the activity runs again. Every attempt gets the same idempotency key; the receiving service must use it to apply the effect once. History records each completion once.
+Execution is at-least-once, not exactly-once. A worker can crash after an external effect but before recording it, and then the activity runs again. Every attempt gets the same idempotency key, so the receiving service can use it to apply the effect only once. The history itself records each completion once.
 
-**Determinism rules.** Workflow code must:
+LLM calls are recorded in the history because the model isn't deterministic and costs money. On replay the stored response is read back instead of calling the model again.
 
-- take time from `ctx.now()` and randomness from `ctx.random()`
-- do all I/O in activities
-- await only promises created by the context
-- not change the order of steps for workflows already running
+The support agent's budget defaults to 20,000 tokens and $0.50 per workflow. A call is refused once the limit is hit, so the last allowed call can go over a little. Failed attempts don't count. Costs use the [published Claude Sonnet 5.5 prices](https://platform.claude.com/docs/en/about-claude/pricing) of $2 per million input tokens and $10 per million output tokens (December 2026). For another model or different rates, change `DEFAULT_BUDGET` in `src/ai/support-ticket.ts`.
 
-The detector compares step types and activity names (and unreached steps). It does not compare activity inputs or timer durations.
-
-**Why LLM calls are recorded.** The model is not deterministic and costs money. Its response is stored in history, so replay reads it and does not call the model again.
-
-**Budget.** The support-ticket agent allows 20,000 tokens and $0.50 per workflow by default. A call is refused once the limit is reached, so the last allowed call can overshoot. Failed attempts are not counted. Costs use the [published Claude Sonnet 5.5 prices](https://platform.claude.com/docs/en/about-claude/pricing) of $2 per million input tokens and $10 per million output tokens (December 2026); change `DEFAULT_BUDGET` in `src/ai/support-ticket.ts` for another model or negotiated rates.
-
-More background is in [`docs/adr`](docs/adr).
+The reasoning behind the bigger decisions is in [`docs/adr`](docs/adr).
 
 ## Limitations
 
-- Single PostgreSQL instance; no sharding
-- Full history replay on every decision; no snapshots or continue-as-new
+- One PostgreSQL instance, no sharding
+- The full history is replayed on every decision; there are no snapshots or continue-as-new
 - No workflow versioning
-- Replies are written to the `support_outbox` table; sending them by email is left to a separate mailer
-- `support_orders` must be filled by your order system; unknown order ids are reported as not found
-- `/metrics` is unauthenticated; do not expose the port publicly
-- Rate limit is a fixed window, so short bursts can reach twice the limit
-- Completed activity results are not size-limited
+- Replies go to the `support_outbox` table; actually emailing them is left to a separate mailer
+- `support_orders` has to be filled by your order system, and unknown order ids come back as not found
+- `/metrics` has no auth, so don't expose that port
+- The rate limit is a fixed window, so a short burst can reach twice the limit
+- Activity results aren't size-limited
 
 ## License
 
-Released under the [MIT License](LICENSE).
-
-## Author
-
-**Jafer Sathik B** · [@jafersathikb48](https://github.com/jafersathikb48)
+[MIT](LICENSE). Made by [Jafer Sathik B](https://github.com/jafersathikb48).
