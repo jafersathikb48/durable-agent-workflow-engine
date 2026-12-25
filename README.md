@@ -8,7 +8,7 @@ Agent workflows call slow, expensive and flaky services, and they often sit for 
 
 <img src="docs/images/workflow-timeline.png" alt="Web timeline showing a support-ticket workflow awaiting approval">
 
-## What's in it
+## What it does
 
 - Event-sourced history with deterministic replay, plus a detector that catches workflow code that changed under a running workflow
 - Activities with retries, exponential backoff with jitter, timeouts, heartbeats and idempotency keys
